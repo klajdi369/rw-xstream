@@ -357,7 +357,12 @@ export function usePlayback({
         fallback(describeMediaError(), v.error?.code !== 4);
       };
       v.addEventListener('error', onMediaError);
-      const stopMediaDiagnostics = debugPlayback ? observeMediaMilestones(v, reportAttempt) : undefined;
+      // Attached whether or not debug is on: reportAttempt does nothing then,
+      // but the observer's requestVideoFrameCallback is what gets some
+      // Chromium-based TV browsers to render the first frame — without it a
+      // channel can sit at "metadata loaded" and never start (it worked only
+      // with Playback debug on).
+      const stopMediaDiagnostics = observeMediaMilestones(v, reportAttempt);
       detachMediaRef.current = () => {
         v.removeEventListener('error', onMediaError);
         v.oncanplay = null;
@@ -559,7 +564,9 @@ export function usePlayback({
         // The check is for the provider's stream as is; the proxy's ffmpeg
         // re-encodes it into a clean one, so checking that only costs CPU.
         installJoinFix(p, { checkVideo: checkVideo && !viaServer });
-        if (debugPlayback) observeMpegtsDiagnostics(p, reportAttempt, () => playToken === playTokenRef.current && mtsRef.current === p);
+        // Always attached, like observeMediaMilestones, so playback behaves
+        // the same with debug on and off.
+        observeMpegtsDiagnostics(p, reportAttempt, () => playToken === playTokenRef.current && mtsRef.current === p);
         p.on(mpegts.Events.ERROR, (t: unknown, d: unknown, info: unknown) => {
           if (playToken !== playTokenRef.current) return;
           console.warn('[MPEGTS][error]', t, d, info);
