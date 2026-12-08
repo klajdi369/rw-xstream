@@ -1,4 +1,11 @@
 import React from 'react';
+import type { PlaybackRoute } from '../hooks/usePlayback';
+
+const PATH_LABELS: Record<PlaybackRoute['path'], string> = {
+  direct: 'Direct',
+  proxy: 'Proxy',
+  transcode: 'Proxy + FFmpeg',
+};
 
 type Props = {
   title: string;
@@ -7,6 +14,7 @@ type Props = {
   onOpenSettings: () => void;
   onOpenGuide: () => void;
   keyIndicator?: string;
+  route?: PlaybackRoute | null;
   epg?: {
     nowTitle: string;
     nowTime: string;
@@ -16,12 +24,21 @@ type Props = {
   } | null;
 };
 
-export function Hud({ title, subtitle, hidden, onOpenSettings, onOpenGuide, keyIndicator, epg }: Props) {
+export function Hud({ title, subtitle, hidden, onOpenSettings, onOpenGuide, keyIndicator, epg, route }: Props) {
   return (
     <div id="hud" className={hidden ? 'hide' : ''}>
       <div className="hudInfo">
         <div className="hudTitle">{title}</div>
         <div className="hudSub">{subtitle}</div>
+        {route && (
+          // Dimmed while connecting; lit once pictures or sound come through.
+          <div className={`hudRoute${route.live ? ' live' : ''}`} aria-label="Playback route">
+            <span className={`routeBadge ${route.path === 'direct' ? 'direct' : 'proxy'}`}>{PATH_LABELS[route.path]}</span>
+            <span className="routeBadge">{route.player}</span>
+            <span className="routeBadge">{route.format}</span>
+            {route.limitTo720p && <span className="routeBadge">720p limit</span>}
+          </div>
+        )}
         <div id="epgBlock" className={epg ? 'show' : ''}>
           <div className="epgNow">
             <span className="epgNowTitle">{epg?.nowTitle ?? ''}</span>

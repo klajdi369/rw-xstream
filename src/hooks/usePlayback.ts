@@ -27,6 +27,17 @@ interface PlayAttempt {
   native?: boolean;
 }
 
+/** How the current channel reaches the screen, for the HUD. */
+export interface PlaybackRoute {
+  path: 'direct' | 'proxy' | 'transcode';
+  /** Who demuxes and plays the stream. */
+  player: 'TV player' | 'Web player' | 'HLS.js';
+  format: 'TS' | 'HLS';
+  limitTo720p: boolean;
+  /** Pictures or sound are coming through (false while connecting). */
+  live: boolean;
+}
+
 interface UsePlaybackOptions {
   videoRef: React.RefObject<HTMLVideoElement>;
   backendBaseRef: React.MutableRefObject<string>;
@@ -86,6 +97,7 @@ export function usePlayback({
 
   const [playingId, setPlayingId] = React.useState<string | null>(null);
   const [buffering, setBuffering] = React.useState(false);
+  const [route, setRoute] = React.useState<PlaybackRoute | null>(null);
 
   const stopPlayback = React.useCallback((preserveEpg = false) => {
     detachMediaRef.current?.();
@@ -108,6 +120,7 @@ export function usePlayback({
     stopPlayback();
     setPlayingId(null);
     setBuffering(false);
+    setRoute(null);
   }, [stopPlayback]);
 
   const playChannel = React.useCallback((ch: Channel, forceFmt?: StreamFormat) => {
@@ -194,6 +207,7 @@ export function usePlayback({
       const attempt = attempts[index];
       if (!attempt) {
         reportDiagnostic('No playback route is available with these settings.', 'error');
+        setRoute(null);
         setHudSub('Cannot play this stream');
         setBuffering(false);
         wakeHud();
@@ -235,6 +249,18 @@ export function usePlayback({
       if (!viaServer && window.location.protocol === 'https:' && /^http:/i.test(url)) {
         reportAttempt('The browser may block an HTTP stream on an HTTPS page.');
       }
+      // mpegts.js needs Media Source; without it a TS URL goes to the
+      // <video> element itself, as it does for TV-player attempts.
+      const player: PlaybackRoute['player'] = attempt.playAs === 'm3u8'
+        ? (Hls.isSupported() ? 'HLS.js' : 'TV player')
+        : (!attempt.native && mpegts.getFeatureList().mseLivePlayback ? 'Web player' : 'TV player');
+      setRoute({
+        path: attempt.viaTranscode ? 'transcode' : attempt.viaProxy ? 'proxy' : 'direct',
+        player,
+        format: attempt.playAs === 'ts' ? 'TS' : 'HLS',
+        limitTo720p: !!attempt.limitTo720p,
+        live: false,
+      });
       setHudSub(`Connecting… ${modeLabel}`);
       wakeHud();
       console.log('[Player] attempt', { index, retry, modeLabel });
@@ -272,6 +298,7 @@ export function usePlayback({
         if (debugPlayback) reportAttempt(`Playback stopped (${describeMediaState(v)}).`, 'error');
         console.warn('[Player] giving up', { modeLabel, reason });
         stopPlayback(true);
+        setRoute(null);
         resetRememberedPlaybackMode();
         const hint = proxyMode === 'off' && (reason || preferredFmt !== attempt.sourceFormat)
           && !/proxy|offline/i.test(reason || '')
@@ -413,7 +440,7 @@ export function usePlayback({
             };
             window.addEventListener('keydown', unmute, true);
             window.addEventListener('pointerdown', unmute, true);
-            setHudSub(`▶ Live (${modeLabel}) — muted, press any key for sound`);
+            setHudSub('▶ Live — muted, press any key for sound');
             wakeHud();
             v.play()?.catch((e2: unknown) => {
               if (settled || playToken !== playTokenRef.current) return;
@@ -453,7 +480,10 @@ export function usePlayback({
               ? `Video started (${v.videoWidth} × ${v.videoHeight}).`
               : 'Playback started without reported video dimensions.');
             rememberChannelPlaybackMode(attempt.viaProxy || attempt.viaTranscode);
+            setRoute((r) => (r ? { ...r, live: true } : r));
             setBuffering(false);
+            // Show which route won — the HUD may have hidden while connecting.
+            wakeHud();
             return;
           }
 
@@ -517,7 +547,7 @@ export function usePlayback({
             const level = data.levels[data.firstLevel] || data.levels[0];
             reportAttempt(`HLS manifest parsed · ${data.levels.length} variants${level ? ` · ${describeStreamTracks(level)}` : ''}.`);
           }
-          setHudSub(`▶ Live (${modeLabel})`);
+          setHudSub('▶ Live');
           startPlaying();
         });
         let nonFatalHlsErrorScore = 0;
@@ -718,7 +748,7 @@ export function usePlayback({
         };
 
         hold(false);
-        setHudSub(`▶ TS Live (${modeLabel})`);
+        setHudSub('▶ Live');
         return;
       }
 
@@ -734,7 +764,7 @@ export function usePlayback({
       v.src = url;
       v.oncanplay = () => {
         if (playToken !== playTokenRef.current) return;
-        setHudSub(`▶ Live (${modeLabel})`);
+        setHudSub('▶ Live');
       };
       startPlaying();
     };
@@ -769,5 +799,5 @@ export function usePlayback({
     writeChannelProxyMemory,
   ]);
 
-  return { playingId, buffering, playChannel, resetPlayback };
+  return { playingId, buffering, route, playChannel, resetPlayback };
 }

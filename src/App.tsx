@@ -217,7 +217,7 @@ export default function App() {
   });
 
   // ── Playback ──────────────────────────────────────────────────────────────────
-  const { playingId, buffering, playChannel, resetPlayback } = usePlayback({
+  const { playingId, buffering, route: playbackRoute, playChannel, resetPlayback } = usePlayback({
     videoRef,
     backendBaseRef,
     activeCatRef,
@@ -415,12 +415,14 @@ export default function App() {
         setSelCat(catIdx >= 0 ? catIdx : 0);
       }
 
+      let resumed = false;
       if (last && remember && startCat) {
         const list = cacheRef.current.get(String(startCat.category_id)) || [];
         const idx = list.findIndex((c) => String(c.stream_id) === String(last.streamId));
         if (idx >= 0) {
           setSelCh(idx);
           playChannel(list[idx]);
+          resumed = true;
           setResumeLabel(`▶ Resuming: ${last.name}`);
           setTimeout(() => setResumeLabel(''), 3200);
         }
@@ -432,8 +434,11 @@ export default function App() {
       const visibleCount = HIDE_CATEGORIES && !showAllCategories ? scopedCategories.length : filtered.length;
       setMsg(`Connected! ${visibleCount} categories.`);
       setMsgIsError(false);
-      setHudTitle('Ready');
-      setHudSub('OK to open channel list');
+      // A resumed channel already set the HUD to its name and status.
+      if (!resumed) {
+        setHudTitle('Ready');
+        setHudSub('OK to open channel list');
+      }
       wakeHud();
     } catch (e: unknown) {
       reportDiagnostic((e as Error | null)?.message === 'Auth failed'
@@ -976,6 +981,7 @@ export default function App() {
         onOpenGuide={() => { setSidebarOpen(false); setEpgGuideOpen(true); }}
         keyIndicator={keyIndicator}
         epg={epg}
+        route={playbackRoute}
       />
 
       <SettingsOverlay
