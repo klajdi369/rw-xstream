@@ -94,6 +94,7 @@ export default function App() {
   const [rememberProxyMode, setRememberProxyMode] = React.useState(saved.rememberProxyMode !== false);
   // Off by default: costs a second (software) decode of the video.
   const [checkVideo, setCheckVideo] = React.useState(saved.checkVideo === true);
+  const [nativeTs, setNativeTs] = React.useState(saved.nativeTs === true);
 
   // ── Settings form state ──────────────────────────────────────────────────────
   const [msg, setMsg] = React.useState('');
@@ -227,6 +228,7 @@ export default function App() {
     proxyMode,
     rememberProxyMode,
     checkVideo,
+    nativeTs,
     debugPlayback,
     reportDiagnostic,
     remember,
@@ -365,6 +367,7 @@ export default function App() {
         proxyMode,
         rememberProxyMode,
         checkVideo,
+        nativeTs,
       }));
 
       if (accountChanged) {
@@ -446,7 +449,7 @@ export default function App() {
       setConnecting(false);
       setConnectProgress(0);
     }
-  }, [checkVideo, draftCredentials, epgUrl, fmt, jget, loadCategory, pass, playChannel, proxyMode, remember, rememberProxyMode, reportDiagnostic, resetPlayback, server, setHudSub, setHudTitle, showAllCategories, user, wakeHud]);
+  }, [checkVideo, nativeTs, draftCredentials, epgUrl, fmt, jget, loadCategory, pass, playChannel, proxyMode, remember, rememberProxyMode, reportDiagnostic, resetPlayback, server, setHudSub, setHudTitle, showAllCategories, user, wakeHud]);
 
   // ── Init from localStorage ────────────────────────────────────────────────────
   React.useEffect(() => {
@@ -986,6 +989,7 @@ export default function App() {
         proxyMode={proxyMode}
         rememberProxyMode={rememberProxyMode}
         checkVideo={checkVideo}
+        nativeTs={nativeTs}
         debugPlayback={debugPlayback}
         diagnostics={diagnostics}
         diagnosticEnvironment={diagnosticEnvironment}
@@ -1000,7 +1004,8 @@ export default function App() {
           if (patch.proxyMode !== undefined) setProxyMode(patch.proxyMode);
           if (patch.rememberProxyMode !== undefined) setRememberProxyMode(patch.rememberProxyMode);
           if (patch.checkVideo !== undefined) setCheckVideo(patch.checkVideo);
-          if (patch.proxyMode !== undefined || patch.checkVideo !== undefined || patch.rememberProxyMode !== undefined) {
+          if (patch.nativeTs !== undefined) setNativeTs(patch.nativeTs);
+          if (patch.proxyMode !== undefined || patch.checkVideo !== undefined || patch.rememberProxyMode !== undefined || patch.nativeTs !== undefined) {
             // These preferences apply on the next tune without reconnecting the account.
             try {
               const stored = JSON.parse(localStorage.getItem(SAVE_KEY) || '{}');
@@ -1008,6 +1013,7 @@ export default function App() {
                 ...stored,
                 ...(patch.proxyMode !== undefined ? { proxyMode: patch.proxyMode } : {}),
                 ...(patch.checkVideo !== undefined ? { checkVideo: patch.checkVideo } : {}),
+                ...(patch.nativeTs !== undefined ? { nativeTs: patch.nativeTs } : {}),
                 ...(patch.rememberProxyMode !== undefined ? { rememberProxyMode: patch.rememberProxyMode } : {}),
               }));
             } catch { /* storage unavailable */ }

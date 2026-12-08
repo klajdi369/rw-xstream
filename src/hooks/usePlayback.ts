@@ -23,6 +23,8 @@ interface PlayAttempt {
   viaProxy: boolean;
   viaTranscode: boolean;
   limitTo720p?: boolean;
+  /** Play the TS URL in the <video> element itself (the TV's own player) instead of through mpegts.js. */
+  native?: boolean;
 }
 
 interface UsePlaybackOptions {
@@ -37,6 +39,8 @@ interface UsePlaybackOptions {
   rememberProxyMode: boolean;
   /** Validate video frames with WebCodecs and skip damaged ones (extra CPU). */
   checkVideo: boolean;
+  /** Try direct TS in the TV's own player first, before mpegts.js. */
+  nativeTs: boolean;
   debugPlayback: boolean;
   reportDiagnostic: ReportDiagnostic;
   remember: boolean;
@@ -61,6 +65,7 @@ export function usePlayback({
   proxyMode,
   rememberProxyMode,
   checkVideo,
+  nativeTs,
   debugPlayback,
   reportDiagnostic,
   remember,
@@ -135,12 +140,18 @@ export function usePlayback({
       return [...preferred, ...fallback];
     };
 
-    const attempts = proxyMode === 'fallback'
+    const routes = proxyMode === 'fallback'
       ? reorderAttempts(attemptOrder)
       : attemptOrder.filter((a) => (a.viaProxy || a.viaTranscode) === (proxyMode === 'always'));
+    // The TV's own player demuxes and decodes in hardware, like native IPTV
+    // apps, and plays audio (AC-3, E-AC-3) that Media Source may reject. If it
+    // can't play the channel, mpegts.js takes over on the same route.
+    const attempts = nativeTs
+      ? routes.flatMap((a) => (a.playAs === 'ts' && !a.viaProxy && !a.viaTranscode ? [{ ...a, native: true }, a] : [a]))
+      : routes;
 
     if (debugPlayback) {
-      reportDiagnostic(`Tune requested · ${preferredFmt === 'ts' ? 'MPEG-TS' : 'HLS'} · proxy ${proxyMode} · frame checking ${checkVideo && preferredFmt === 'ts' && proxyMode !== 'always' ? 'on' : 'off'} · ${attempts.length} playback route${attempts.length === 1 ? '' : 's'}.`);
+      reportDiagnostic(`Tune requested · ${preferredFmt === 'ts' ? 'MPEG-TS' : 'HLS'} · proxy ${proxyMode} · frame checking ${checkVideo && preferredFmt === 'ts' && proxyMode !== 'always' ? 'on' : 'off'} · TV player ${nativeTs && preferredFmt === 'ts' && proxyMode !== 'always' ? 'first' : 'off'} · ${attempts.length} playback route${attempts.length === 1 ? '' : 's'}.`);
     }
 
     const rememberChannelPlaybackMode = (loadedThroughProxy: boolean) => {
@@ -197,6 +208,9 @@ export function usePlayback({
         (attempt.viaProxy || attempt.viaTranscode) !== (prevAttempt.viaProxy || prevAttempt.viaTranscode)
         || attempt.sourceFormat !== prevAttempt.sourceFormat
         || attempt.limitTo720p !== prevAttempt.limitTo720p
+        // Same URL in another player: give the provider time to drop the
+        // TV player's connection, or accounts limited to one stream get a 403.
+        || !!attempt.native !== !!prevAttempt.native
       );
       const waitMs = switchingRoute
         ? 1800
@@ -214,7 +228,7 @@ export function usePlayback({
       // own server, so surface "Proxy" in either case — the FFMPEG path reads
       // "Proxy + FFMPEG" to make clear it too came from the proxy, not direct.
       const viaServer = attempt.viaProxy || attempt.viaTranscode;
-      const modeLabel = `${attempt.playAs.toUpperCase()}${viaServer ? ' + Proxy' : ''}${attempt.viaTranscode ? ' + FFMPEG' : ''}${attempt.limitTo720p ? ' (720p limit)' : ''}`;
+      const modeLabel = `${attempt.playAs.toUpperCase()}${viaServer ? ' + Proxy' : ''}${attempt.viaTranscode ? ' + FFMPEG' : ''}${attempt.limitTo720p ? ' (720p limit)' : ''}${attempt.native ? ' (TV player)' : ''}`;
       const attemptLabel = `Attempt ${++attemptNumber} · ${modeLabel}`;
       const reportAttempt: ReportDiagnostic = (message, level) => reportDiagnostic(`${attemptLabel} · ${message}`, level);
       reportAttempt(`Starting ${viaServer ? 'proxy' : 'direct'} playback${retry ? ' (retry)' : ''}.`);
@@ -552,7 +566,7 @@ export function usePlayback({
       }
 
       const tsFeatures = attempt.playAs === 'ts' ? mpegts.getFeatureList() : null;
-      if (tsFeatures?.mseLivePlayback) {
+      if (tsFeatures?.mseLivePlayback && !attempt.native) {
         reportAttempt('Using MPEG-TS via Media Source.');
         const p = mpegts.createPlayer(
           { type: 'mpegts', isLive: true, url },
@@ -708,7 +722,7 @@ export function usePlayback({
         return;
       }
 
-      if (debugPlayback && tsFeatures) {
+      if (debugPlayback && tsFeatures && !attempt.native) {
         reportAttempt(tsFeatures.msePlayback
           ? 'Media Source is available, but streaming network reads are unavailable.'
           : 'Media Source H.264/AAC playback is unavailable.');
@@ -741,6 +755,7 @@ export function usePlayback({
     remember,
     rememberProxyMode,
     checkVideo,
+    nativeTs,
     debugPlayback,
     reportDiagnostic,
     server,

@@ -14,6 +14,7 @@ type PlaybackSettings = {
   proxyMode: ProxyMode;
   rememberProxyMode: boolean;
   checkVideo: boolean;
+  nativeTs: boolean;
   debugPlayback: boolean;
 };
 
@@ -51,6 +52,7 @@ enum Row {
   Proxy,
   RememberProxy,
   CheckVideo,
+  NativeTs,
   Debug,
   Connect,
   Clear,
@@ -65,7 +67,7 @@ const PROXY_LABELS: Record<ProxyMode, string> = {
 
 export function SettingsOverlay(props: Props) {
   const {
-    open, connecting, credentials, fmt, epgUrl, remember, proxyMode, rememberProxyMode, checkVideo, debugPlayback,
+    open, connecting, credentials, fmt, epgUrl, remember, proxyMode, rememberProxyMode, checkVideo, nativeTs, debugPlayback,
     diagnostics, diagnosticEnvironment,
     message, isError, progress, onChange, onCredentialsChange, onConnect, onClear, onClose,
   } = props;
@@ -89,6 +91,8 @@ export function SettingsOverlay(props: Props) {
   //   hls.js, and the proxy's ffmpeg output is clean already.
   const proxyMemoryOff = proxyMode !== 'fallback';
   const checkVideoOff = fmt !== 'ts' || proxyMode === 'always';
+  // The TV's own player is tried for direct TS only, like the video check.
+  const nativeTsOff = checkVideoOff;
   const cardRef = React.useRef<HTMLDivElement>(null);
 
   React.useLayoutEffect(() => {
@@ -334,6 +338,20 @@ export function SettingsOverlay(props: Props) {
           </div>
           <label className="toggle" onClick={(e) => e.stopPropagation()}>
             <input type="checkbox" checked={checkVideo && !checkVideoOff} disabled={checkVideoOff} onChange={(e) => onChange({ checkVideo: e.target.checked })} />
+            <span className="toggleSlider" />
+          </label>
+        </div>
+
+        <div className={`toggleRow ${selClass(Row.NativeTs)} ${nativeTsOff ? 'disabled' : ''}`} data-sel={Row.NativeTs} aria-disabled={nativeTsOff}
+          onClick={() => { setSel(Row.NativeTs); if (!nativeTsOff) onChange({ nativeTs: !nativeTs }); }}>
+          <div>
+            <div className="tLabel">Play TS with the TV's own player</div>
+            <div className="tDesc">{nativeTsOff
+              ? 'Only works with direct playback in TS format'
+              : 'Try the TV\'s built-in player first, like native IPTV apps; it also plays Dolby (AC-3) audio. Falls back to the web player if a channel doesn\'t start.'}</div>
+          </div>
+          <label className="toggle" onClick={(e) => e.stopPropagation()}>
+            <input type="checkbox" checked={nativeTs && !nativeTsOff} disabled={nativeTsOff} onChange={(e) => onChange({ nativeTs: e.target.checked })} />
             <span className="toggleSlider" />
           </label>
         </div>

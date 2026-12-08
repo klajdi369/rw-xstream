@@ -11,6 +11,13 @@
 
 /* global AudioDecoder, EncodedAudioChunk */
 
+/**
+ * A healthy decoder answers a flush within milliseconds. Some TV browsers'
+ * WebCodecs never do; audio waits on this check, so a decoder that hasn't
+ * answered by then turns the check off instead of stalling playback.
+ */
+const FLUSH_TIMEOUT_MS = 1000;
+
 const SAMPLE_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
 
 export interface AdtsConfig {
@@ -96,7 +103,19 @@ export class AacValidator {
       for (; i < frames.length; i++) {
         this.decoder.decode(new EAC({ type: 'key', timestamp: i, data: frames[i] }));
       }
-      try { await this.decoder.flush(); } catch { /* reported through `failed` */ }
+      const decoder = this.decoder;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const answered = await Promise.race([
+        // A rejected flush is reported through `failed`.
+        decoder.flush().then(() => true, () => true),
+        new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), FLUSH_TIMEOUT_MS); }),
+      ]);
+      clearTimeout(timer);
+      if (!answered) {
+        console.warn(`[MPEGTS] AAC validation disabled: the decoder did not answer within ${FLUSH_TIMEOUT_MS} ms`);
+        this.close();
+        return frames.map(() => true);
+      }
       if (!this.failed) break;
       // The decoder stopped at the first frame that produced no output.
       const bad = start + this.outputs;
