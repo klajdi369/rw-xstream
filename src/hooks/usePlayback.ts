@@ -11,7 +11,8 @@ import { ProxyMemoryMap } from './useProxyMemory';
 import { diagnosticErrorName, diagnosticHttpStatus } from './usePlaybackDiagnostics';
 import type { ReportDiagnostic } from './usePlaybackDiagnostics';
 import { describeMediaState, describeStreamTracks, observeMediaMilestones, observeMpegtsDiagnostics } from '../player/playbackDiagnostics';
-import { installJoinFix } from '../player/mpegtsJoinFix';
+import { installJoinFix, timestampBase } from '../player/mpegtsJoinFix';
+import { LiveTsSource } from '../player/liveSource';
 
 type StreamFormat = 'm3u8' | 'ts';
 
@@ -75,6 +76,8 @@ export function usePlayback({
 }: UsePlaybackOptions) {
   const hlsRef = React.useRef<Hls | null>(null);
   const mtsRef = React.useRef<ReturnType<typeof mpegts.createPlayer> | null>(null);
+  // The TS connection, which also keeps recent data to restart the player from.
+  const sourceRef = React.useRef<LiveTsSource | null>(null);
   const playTokenRef = React.useRef(0);
   // Removes the per-attempt listeners we hang on the <video> element.
   const detachMediaRef = React.useRef<(() => void) | null>(null);
@@ -89,6 +92,8 @@ export function usePlayback({
     hlsRef.current = null;
     try { mtsRef.current?.destroy(); } catch { /* noop */ }
     mtsRef.current = null;
+    sourceRef.current?.close();
+    sourceRef.current = null;
     if (preserveEpg) stopEpgRefresh();
     else clearEpg();
     if (videoRef.current) {
@@ -177,6 +182,8 @@ export function usePlayback({
     // (see the TS branch); capped so a channel slow everywhere still plays.
     let slowReconnects = 0;
     let attemptNumber = 0;
+    // When the provider closed the stream on us (see recoverWhilePlaying).
+    let lastStreamEnd = 0;
 
     const startAttempt = async (index: number, retry = 0) => {
       if (playToken !== playTokenRef.current) return;
@@ -243,6 +250,9 @@ export function usePlayback({
           reportAttempt(`Startup at 3s (${describeMediaState(v)}).`);
         }
       }, 3000) : undefined;
+      // TS only: restart the player from data kept in memory instead of
+      // reconnecting; false when that isn't possible here.
+      let recoverFromMemory: (() => boolean) | null = null;
 
       const clearBlackGuard = () => {
         if (blackGuard !== null) {
@@ -260,7 +270,7 @@ export function usePlayback({
         stopPlayback(true);
         resetRememberedPlaybackMode();
         const hint = proxyMode === 'off' && (reason || preferredFmt !== attempt.sourceFormat)
-          && !/proxy|offline/i.test(reason || '')
+          && !/proxy|offline|somewhere else/i.test(reason || '')
           ? ' (try enabling the proxy in Settings)'
           : '';
         setHudSub(`Cannot play this stream${reason ? ` — ${reason}` : ''}${hint}`);
@@ -315,7 +325,22 @@ export function usePlayback({
       // the live edge, past the damage. A stream that keeps breaking right
       // after every reconnect still ends with a message.
       const recoverWhilePlaying = (reason: string) => {
+        if (recoverFromMemory?.()) return;
         playing = false;
+        // The provider closing a live stream mostly means another connection
+        // with the same account took the slot (one stream per account; the
+        // newest wins). Reconnect once, but if it happens again within a
+        // minute, stop rather than keep taking the slot back from the other
+        // device — each would interrupt the other forever.
+        if (/stream ended/.test(reason)) {
+          const now = Date.now();
+          const again = now - lastStreamEnd < 60000;
+          lastStreamEnd = now;
+          if (again) {
+            giveUp('the provider keeps closing it — is this account playing somewhere else?');
+            return;
+          }
+        }
         quickReconnects = Date.now() - playingSince >= 10000 ? 0 : quickReconnects + 1;
         if (quickReconnects >= 3) {
           // A route that repeatedly starts and immediately fails should also fall back.
@@ -341,6 +366,8 @@ export function usePlayback({
       };
       const onMediaError = () => {
         if (playToken !== playTokenRef.current) return;
+        // The old player letting go of the element while we restart it.
+        if (v.error?.code === 4 && /empty src/i.test(v.error.message || '')) return;
         console.warn('[Player] <video> error', { code: v.error?.code, message: v.error?.message, modeLabel });
         const code = v.error?.code;
         const detail = v.error?.message?.match(/\b(?:PIPELINE|DEMUXER|DECODER)_ERROR_[A-Z0-9_]+\b/)?.[0];
@@ -549,43 +576,54 @@ export function usePlayback({
       const tsFeatures = attempt.playAs === 'ts' ? mpegts.getFeatureList() : null;
       if (tsFeatures?.mseLivePlayback) {
         reportAttempt('Using MPEG-TS via Media Source.');
-        const p = mpegts.createPlayer(
-          { type: 'mpegts', isLive: true, url },
-          { enableWorker: false, enableStashBuffer: true, lazyLoad: false, autoCleanupSourceBuffer: true },
-        );
-        mtsRef.current = p;
-        // Make channels decodable that Chrome would otherwise reject right
-        // after tuning in (open-GOP broadcast streams; see mpegtsJoinFix.ts).
-        // The check is for the provider's stream as is; the proxy's ffmpeg
-        // re-encodes it into a clean one, so checking that only costs CPU.
-        installJoinFix(p, { checkVideo: checkVideo && !viaServer });
-        if (debugPlayback) observeMpegtsDiagnostics(p, reportAttempt, () => playToken === playTokenRef.current && mtsRef.current === p);
-        p.on(mpegts.Events.ERROR, (t: unknown, d: unknown, info: unknown) => {
-          if (playToken !== playTokenRef.current) return;
-          console.warn('[MPEGTS][error]', t, d, info);
-          const errorInfo = info as { msg?: string; code?: number } | undefined;
-          const msg = errorInfo?.msg;
-          // An MSE error once the <video> element itself has errored is just
-          // fallout from that; the element's 'error' event reports the cause.
-          if (v.error) return;
-          const detail = Object.values(mpegts.ErrorDetails).find((value) => value === d)
-            || Object.values(mpegts.ErrorTypes).find((value) => value === t) || 'stream error';
-          const status = diagnosticHttpStatus(errorInfo?.code) || msg?.match(/^HTTP [1-5]\d\d\b/)?.[0];
-          const networkDetail = status || (/stream ended/i.test(msg || '') ? 'stream closed'
-            : /failed to fetch|network ?error|load failed/i.test(msg || '') ? 'request failed before an HTTP response' : '');
-          reportAttempt(networkDetail ? `MPEG-TS ${detail} · ${networkDetail}` : `MPEG-TS ${detail}`, 'error');
-          const reason = msg ? `${String(d)}: ${msg}` : String(d || t || 'stream error');
-          if (playing) {
-            recoverWhilePlaying(reason);
-            return;
-          }
-          const unsupported = d === mpegts.ErrorDetails.MEDIA_CODEC_UNSUPPORTED
-            || d === mpegts.ErrorDetails.MEDIA_FORMAT_UNSUPPORTED || /unsupported|not (?:a )?supported/i.test(msg || '');
-          if (unsupported) recoverIncompatibleStream(reason);
-          else fallback(reason, true);
-        });
-        p.attachMediaElement(v);
-        p.load();
+        const source = new LiveTsSource(url);
+        sourceRef.current = source;
+        const startPlayer = (offset: number) => {
+          const p = mpegts.createPlayer(
+            { type: 'mpegts', isLive: true, url },
+            {
+              enableWorker: false,
+              enableStashBuffer: true,
+              lazyLoad: false,
+              autoCleanupSourceBuffer: true,
+              customLoader: source.loaderFrom(offset) as unknown as mpegts.CustomLoaderConstructor,
+            },
+          );
+          mtsRef.current = p;
+          // Make channels decodable that Chrome would otherwise reject right
+          // after tuning in (open-GOP broadcast streams; see mpegtsJoinFix.ts).
+          // The check is for the provider's stream as is; the proxy's ffmpeg
+          // re-encodes it into a clean one, so checking that only costs CPU.
+          installJoinFix(p, { checkVideo: checkVideo && !viaServer });
+          if (debugPlayback) observeMpegtsDiagnostics(p, reportAttempt, () => playToken === playTokenRef.current && mtsRef.current === p);
+          p.on(mpegts.Events.ERROR, (t: unknown, d: unknown, info: unknown) => {
+            if (playToken !== playTokenRef.current || mtsRef.current !== p) return;
+            console.warn('[MPEGTS][error]', t, d, info);
+            const errorInfo = info as { msg?: string; code?: number } | undefined;
+            const msg = errorInfo?.msg;
+            // An MSE error once the <video> element itself has errored is just
+            // fallout from that; the element's 'error' event reports the cause.
+            if (v.error) return;
+            const detail = Object.values(mpegts.ErrorDetails).find((value) => value === d)
+              || Object.values(mpegts.ErrorTypes).find((value) => value === t) || 'stream error';
+            const status = diagnosticHttpStatus(errorInfo?.code) || msg?.match(/^HTTP [1-5]\d\d\b/)?.[0];
+            const networkDetail = status || (/stream ended/i.test(msg || '') ? 'stream closed'
+              : /failed to fetch|network ?error|load failed/i.test(msg || '') ? 'request failed before an HTTP response' : '');
+            reportAttempt(networkDetail ? `MPEG-TS ${detail} · ${networkDetail}` : `MPEG-TS ${detail}`, 'error');
+            const reason = msg ? `${String(d)}: ${msg}` : String(d || t || 'stream error');
+            if (playing) {
+              recoverWhilePlaying(reason);
+              return;
+            }
+            const unsupported = d === mpegts.ErrorDetails.MEDIA_CODEC_UNSUPPORTED
+              || d === mpegts.ErrorDetails.MEDIA_FORMAT_UNSUPPORTED || /unsupported|not (?:a )?supported/i.test(msg || '');
+            if (unsupported) recoverIncompatibleStream(reason);
+            else fallback(reason, true);
+          });
+          p.attachMediaElement(v);
+          p.load();
+        };
+        startPlayer(0);
 
         // Playback cushion, like VLC's network caching. Some providers send a
         // backlog when we connect and some don't; without one, playing right
@@ -617,7 +655,6 @@ export function usePlayback({
           const startedAt = Date.now();
           const maxWaitMs = afterStall ? REBUFFER_WAIT_MS : STARTUP_BUFFER_WAIT_MS;
           if (afterStall) {
-            console.log('[Player] stalled — rebuffering', { ahead: bufferedAhead() });
             v.pause();
             setBuffering(true);
           }
@@ -640,6 +677,7 @@ export function usePlayback({
         }, 1000) : undefined;
         const onWaiting = () => {
           if (!playing || v.paused || bufferedAhead() >= 0.5) return;
+          console.log('[Player] stalled — rebuffering', { ahead: bufferedAhead() });
           const delivery = proxyDelivery?.stall();
           const rate = delivery?.rate;
           const rateDetail = rate == null ? '' : ` · Delivery ${rate.toFixed(2)}× real time over ~8s`;
@@ -662,21 +700,28 @@ export function usePlayback({
         // the provider's side — the next connection is usually fine). No
         // cushion rides that out, playback would stall every few seconds.
         // So when video keeps arriving clearly slower than it plays and the
-        // buffer is low, reconnect.
+        // buffer is low, reconnect. Measured on the connection itself (the
+        // newest video timestamp received), so the video check warming up
+        // or catching up isn't mistaken for a slow stream.
         const SLOW_WINDOW_MS = 8000;
         const SLOW_RATE = 0.7;
-        const edge: { at: number; end: number }[] = [];
+        const edge: { at: number; pts: number }[] = [];
         const slowWatch = window.setInterval(() => {
           if (playToken !== playTokenRef.current) return;
-          if (!v.buffered.length) return;
+          const pts = source.newestPts;
+          if (pts === null) return;
           const now = Date.now();
-          edge.push({ at: now, end: v.buffered.end(v.buffered.length - 1) });
+          edge.push({ at: now, pts });
           while (edge.length > 1 && now - edge[1].at >= SLOW_WINDOW_MS) edge.shift();
           const span = now - edge[0].at;
           if (span < SLOW_WINDOW_MS) return;
-          const rate = (edge[edge.length - 1].end - edge[0].end) / (span / 1000);
+          const rate = (edge[edge.length - 1].pts - edge[0].pts) / 90 / span;
           if (rate >= 0.95) slowReconnects = 0; // healthy again: count afresh
-          if (rate >= SLOW_RATE || bufferedAhead() >= 2 || slowReconnects >= 2) return;
+          // What we hold that hasn't played: received, not only buffered —
+          // the video check may still be working through a backlog.
+          const base = timestampBase(mtsRef.current);
+          const inHand = base === null ? bufferedAhead() : pts / 90000 - (base / 1000 + v.currentTime);
+          if (rate >= SLOW_RATE || inHand >= 2 || slowReconnects >= 2) return;
           slowReconnects += 1;
           console.warn('[Player] stream arrives slower than real time — reconnecting', { modeLabel, rate: rate.toFixed(2) });
           setHudSub(`${modeLabel} slow stream — reconnecting…`);
@@ -687,9 +732,54 @@ export function usePlayback({
           void startAttempt(index, 1);
         }, 1000);
 
+        // A decode error (a damaged frame from the provider) is fatal for the
+        // <video> element, but the data after the damage is still in memory:
+        // start a new player there. The picture holds for a moment; the
+        // connection and the rest of the buffer stay. Chrome's error names
+        // the frame that failed (timestamp=… µs, media time), which maps back
+        // to the stream through the old player's timestamp base. If a restart
+        // breaks again straight away, skip further; after three, reconnect.
+        let memoryRestarts = 0;
+        let restartedAt = 0;
+        recoverFromMemory = () => {
+          if (v.error?.code !== 3 || source.isEnded) return false;
+          const base = timestampBase(mtsRef.current);
+          if (base === null) return false;
+          memoryRestarts = Date.now() - restartedAt < 10000 ? memoryRestarts + 1 : 0;
+          if (memoryRestarts >= 3) return false;
+          const failedAt = /timestamp=(\d+)/.exec(v.error.message || '');
+          const mediaS = failedAt ? Number(failedAt[1]) / 1e6 : v.currentTime;
+          const pts = (base + mediaS * 1000 + 40 + memoryRestarts * 2000) * 90;
+          const offset = source.offsetAfter(pts);
+          if (offset === null) return false;
+
+          console.warn('[Player] decode error — restarting from memory', { modeLabel, mediaS, memoryRestarts });
+          restartedAt = Date.now();
+          playingSince = restartedAt;
+          setHudSub(`${modeLabel} stream glitch — recovering…`);
+          setBuffering(true);
+          wakeHud();
+          const old = mtsRef.current;
+          mtsRef.current = null;
+          try { old?.destroy(); } catch { /* noop */ }
+          clearHold();
+          startPlayer(offset);
+          hold(true);
+          // Never leave it stuck: no picture moving soon after → reconnect.
+          const restarted = mtsRef.current;
+          const startTime = v.currentTime;
+          window.setTimeout(() => {
+            if (playToken !== playTokenRef.current || mtsRef.current !== restarted || v.currentTime > startTime + 1) return;
+            console.warn('[Player] restart from memory did not play — reconnecting', { modeLabel });
+            void startAttempt(index, 1);
+          }, 8000);
+          return true;
+        };
+
         const detachEarlier = detachMediaRef.current;
         detachMediaRef.current = () => {
           detachEarlier?.();
+          recoverFromMemory = null;
           v.removeEventListener('waiting', onWaiting);
           window.clearInterval(slowWatch);
           window.clearInterval(sampleProxyDelivery);

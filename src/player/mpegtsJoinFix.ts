@@ -292,6 +292,18 @@ function hookGate(demuxer: DemuxerLike & DemuxerVideo, forward: DataCallback, pa
 }
 
 /**
+ * The stream timestamp (ms, i.e. 90 kHz PTS / 90) that the player put at
+ * media time 0, or null before the first media segment / if mpegts.js's
+ * internals aren't what we expect.
+ */
+export function timestampBase(player: unknown): number | null {
+  const engine = (player as { _player_engine?: EngineLike } | null)?._player_engine;
+  const remuxer = (engine?._transmuxer?._controller as { _remuxer?: { _dtsBase?: number } } | undefined)?._remuxer;
+  const base = remuxer?._dtsBase;
+  return typeof base === 'number' && Number.isFinite(base) && base >= 0 ? base : null;
+}
+
+/**
  * Install the join fix on an mpegts.js player. Call after createPlayer() and
  * before load(). Returns false if the player's internals aren't what we
  * expect (nothing is changed then).
