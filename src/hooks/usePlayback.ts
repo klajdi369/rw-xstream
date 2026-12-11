@@ -16,6 +16,16 @@ import { LiveTsSource } from '../player/liveSource';
 
 type StreamFormat = 'm3u8' | 'ts';
 
+/** hls.js errors meaning it cannot handle the stream's codecs or packaging. */
+const hlsCannotPlay = new Set([
+  'fragParsingError',
+  'bufferAppendError',
+  'bufferAddCodecError',
+  'bufferIncompatibleCodecsError',
+  'manifestIncompatibleCodecsError',
+  'fragDecryptError',
+]);
+
 const MEDIA_ERROR_NAMES: Record<number, string> = { 1: 'aborted', 2: 'network error', 3: 'decode error', 4: 'format not supported' };
 
 interface PlayAttempt {
@@ -24,6 +34,8 @@ interface PlayAttempt {
   viaProxy: boolean;
   viaTranscode: boolean;
   limitTo720p?: boolean;
+  /** Hand the URL to the browser's own player (`<video src>`), not hls.js. */
+  tvPlayer?: boolean;
 }
 
 interface UsePlaybackOptions {
@@ -221,7 +233,7 @@ export function usePlayback({
       // own server, so surface "Proxy" in either case — the FFMPEG path reads
       // "Proxy + FFMPEG" to make clear it too came from the proxy, not direct.
       const viaServer = attempt.viaProxy || attempt.viaTranscode;
-      const modeLabel = `${attempt.playAs.toUpperCase()}${viaServer ? ' + Proxy' : ''}${attempt.viaTranscode ? ' + FFMPEG' : ''}${attempt.limitTo720p ? ' (720p limit)' : ''}`;
+      const modeLabel = `${attempt.playAs.toUpperCase()}${attempt.tvPlayer ? ' · TV player' : ''}${viaServer ? ' + Proxy' : ''}${attempt.viaTranscode ? ' + FFMPEG' : ''}${attempt.limitTo720p ? ' (720p limit)' : ''}`;
       const attemptLabel = `Attempt ${++attemptNumber} · ${modeLabel}`;
       const reportAttempt: ReportDiagnostic = (message, level) => reportDiagnostic(`${attemptLabel} · ${message}`, level);
       reportAttempt(`Starting ${viaServer ? 'proxy' : 'direct'} playback${retry ? ' (retry)' : ''}.`);
@@ -319,6 +331,22 @@ export function usePlayback({
         fallback(reason);
       };
 
+      // hls.js plays through Media Source, which only takes what the browser
+      // engine decodes (no AC3/E-AC3, often no HEVC) and is subject to CORS.
+      // A TV's own player has the chip's decoders and fetches without CORS,
+      // so before the FFmpeg transcode (or giving up, with the proxy off) let
+      // it try the same direct URL. Channels hls.js plays never get here.
+      const tryTvPlayer = (reason: string, retryable = false) => {
+        if (settled || playToken !== playTokenRef.current) return;
+        const canTry = attempt.playAs === 'm3u8' && !viaServer && !attempt.tvPlayer
+          && !attempts.some((a) => a.tvPlayer) && v.canPlayType('application/vnd.apple.mpegurl') !== '';
+        if (canTry) {
+          attempts.splice(index + 1, 0, { ...attempt, tvPlayer: true });
+          reportAttempt('HLS.js cannot play this stream. Trying the TV’s own player.');
+        }
+        fallback(reason, retryable);
+      };
+
       // A live stream can break after it started playing — a corrupt packet
       // from the provider is a fatal decode error in Chrome. Previously that
       // just froze the picture; reconnect instead, which also skips ahead to
@@ -379,6 +407,10 @@ export function usePlayback({
         }
         if (attempt.playAs === 'ts' && code === 4) {
           recoverIncompatibleStream(describeMediaError());
+          return;
+        }
+        if (hlsRef.current && (code === 3 || code === 4)) {
+          tryTvPlayer(describeMediaError(), code !== 4);
           return;
         }
         fallback(describeMediaError(), v.error?.code !== 4);
@@ -484,7 +516,7 @@ export function usePlayback({
 
       armBlackGuard();
 
-      if (attempt.playAs === 'm3u8' && Hls.isSupported()) {
+      if (attempt.playAs === 'm3u8' && !attempt.tvPlayer && Hls.isSupported()) {
         reportAttempt('Using HLS.js (Media Source).');
         const hls = new Hls({ lowLatencyMode: true, maxBufferLength: 10, maxMaxBufferLength: 30 });
         hlsRef.current = hls;
@@ -538,6 +570,7 @@ export function usePlayback({
           if (d?.fatal) {
             const reason = status ? `HLS ${d.details} (${status})` : `HLS ${d.details}`;
             if (playing) recoverWhilePlaying(reason);
+            else if (hlsCannotPlay.has(String(d.details || ''))) tryTvPlayer(reason);
             else fallback(reason);
             return;
           }
@@ -549,22 +582,15 @@ export function usePlayback({
           // retry can succeed from the browser — go to the proxy path now.
           if (isDirectHlsAttempt && d?.details === 'fragLoadError' && d?.response?.code === 0) {
             console.warn('[HLS] segment blocked by browser (CORS) — skipping direct HLS', { fragUrl: d?.frag?.url });
-            fallback(proxyMode === 'off' ? 'segments blocked (CORS) — enable the proxy in Settings' : 'segments blocked (CORS)');
+            tryTvPlayer(proxyMode === 'off' ? 'segments blocked (CORS) — enable the proxy in Settings' : 'segments blocked (CORS)');
             return;
           }
-          const suspiciousDetails = new Set([
-            'fragParsingError',
-            'bufferAppendError',
-            'bufferAddCodecError',
-            'manifestIncompatibleCodecsError',
-            'fragDecryptError',
-          ]);
-          if (isDirectHlsAttempt && suspiciousDetails.has(String(d?.details || ''))) {
+          if (isDirectHlsAttempt && hlsCannotPlay.has(String(d?.details || ''))) {
             nonFatalHlsErrorScore += 1;
             const elapsedMs = Date.now() - hlsStartedAt;
             if (nonFatalHlsErrorScore >= 2 || elapsedMs >= 2200) {
               console.warn('[HLS] early fallback due to repeated parsing/buffer errors');
-              fallback();
+              tryTvPlayer(`HLS ${d.details}`);
             }
           }
         });
