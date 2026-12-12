@@ -5,6 +5,7 @@
 // and walk on its own every few minutes.
 
 import { buildEpgIndex } from './xmltv.js';
+import { guardedFetch } from '../netguard.js';
 
 const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
 const TTL_MS = 10 * 60 * 1000;
@@ -58,9 +59,8 @@ function decodeXml(buffer) {
 }
 
 async function fetchIndex(url) {
-  const response = await fetch(url, {
+  const response = await guardedFetch(url, {
     headers: { 'user-agent': USER_AGENT, accept: 'application/xml, text/xml, */*' },
-    redirect: 'follow',
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
 

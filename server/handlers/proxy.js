@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import { send, passthroughHeaders, rewritePlaylist } from '../utils.js';
 import { proxyViaFfmpeg, transcodeFromUrl } from '../ffmpeg.js';
+import { assertPublicUrl, guardedFetch, BlockedTargetError } from '../netguard.js';
 
 const DEFAULT_USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
 
@@ -36,7 +37,7 @@ export async function handleProxy(req, res, url, PORT) {
     delete hdrs.origin;
     delete hdrs.referer;
 
-    const doFetch = () => fetch(targetUrl, { method: 'GET', headers: { ...hdrs }, redirect: 'follow', signal: ac.signal });
+    const doFetch = () => guardedFetch(targetUrl, { method: 'GET', headers: { ...hdrs }, signal: ac.signal });
 
     let upstream = await doFetch();
 
@@ -106,6 +107,7 @@ export async function handleProxy(req, res, url, PORT) {
     body.pipe(res);
   } catch (err) {
     if (err?.name === 'AbortError') return; // client disconnected — nothing to send
+    if (err instanceof BlockedTargetError) return send(res, 403, 'text/plain; charset=utf-8', err.message);
     send(res, 502, 'text/plain; charset=utf-8', `Proxy error: ${err?.message || String(err)}`);
   }
 }
@@ -123,6 +125,12 @@ export async function handleProxyTranscode(res, url) {
 
   if (!['http:', 'https:'].includes(targetUrl.protocol)) {
     return send(res, 400, 'text/plain; charset=utf-8', 'Unsupported protocol');
+  }
+
+  try {
+    await assertPublicUrl(targetUrl);
+  } catch (err) {
+    return send(res, err instanceof BlockedTargetError ? 403 : 502, 'text/plain; charset=utf-8', err?.message || String(err));
   }
 
   transcodeFromUrl(targetUrl.toString(), res, url.searchParams.get('quality') === '720p');

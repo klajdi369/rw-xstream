@@ -1,0 +1,10 @@
+#!/bin/bash
+# Block new connections from the rw-xstream Docker network (172.27.0.0/24) to private/internal ranges and to
+# ct2 itself. Replies to TV clients (ESTABLISHED) still pass. Idempotent; run at boot and after Hestia firewall rebuilds.
+SUB=172.27.0.0/24
+ipt() { /usr/sbin/iptables -C "$@" 2>/dev/null || /usr/sbin/iptables -I "$@"; }
+/usr/sbin/iptables -nL DOCKER-USER >/dev/null 2>&1 || /usr/sbin/iptables -N DOCKER-USER
+for d in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
+  ipt DOCKER-USER -s $SUB -d $d -m conntrack --ctstate NEW -m comment --comment rwx-egress -j DROP
+done
+ipt INPUT -s $SUB -m conntrack --ctstate NEW -m comment --comment rwx-egress -j DROP
