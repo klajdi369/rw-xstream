@@ -1,0 +1,19 @@
+# rw-xstream in Docker. Publishes on RWX_BIND (default 127.0.0.1) port 3004.
+# On ct2: RWX_BIND=100.64.0.8 (tailnet only). Don't publish on 0.0.0.0: /proxy fetches any URL you give it.
+services:
+  rw-xstream:
+    build: .
+    image: rw-xstream:latest
+    container_name: rw-xstream
+    restart: unless-stopped
+    ports:
+      - "${RWX_BIND:-127.0.0.1}:3004:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 256

@@ -1,0 +1,12 @@
+[Unit]
+Description=Egress guard for the rw-xstream container network
+After=docker.service network-online.target
+Wants=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/rwx-egress-guard
+
+[Install]
+WantedBy=multi-user.target

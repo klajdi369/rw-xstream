@@ -93,6 +93,9 @@ export function transcodeFromUrl(targetUrl, res, limitTo720p) {
     '-reconnect', '1',
     '-reconnect_streamed', '1',
     '-reconnect_delay_max', '2',
+    // Network inputs only: no file:, pipe:, concat: or other local protocols
+    // even if a playlist points at them.
+    '-protocol_whitelist', 'http,https,tcp,tls,crypto',
     '-i', targetUrl,
     ...transcodeArgs(limitTo720p),
     'pipe:1',

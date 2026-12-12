@@ -1,0 +1,28 @@
+# rw-xstream on ct2: public on port 3004 for TVs. Image built off-server (docker save | ssh docker load).
+# Defence in depth: the app refuses private targets itself (server/netguard.js), and rwx-egress-guard drops any
+# new connection from this network to private ranges or to ct2 itself, so /proxy can only reach the internet.
+services:
+  rw-xstream:
+    image: rw-xstream:latest
+    container_name: rw-xstream
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:3004:8080"
+    networks:
+      - rwx_egress
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 256
+
+networks:
+  rwx_egress:
+    name: rwx_egress
+    ipam:
+      config:
+        - subnet: 172.27.0.0/24
