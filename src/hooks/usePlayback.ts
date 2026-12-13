@@ -875,9 +875,13 @@ export function usePlayback({
       };
       const stopStallGuard = guardNativeStalls(v, {
         isPlaying: () => playing && playToken === playTokenRef.current,
-        cushionS: 4,
-        maxHoldMs: 8000,
-        deadMs: 8000,
+        // Measured on TREX2 from ct2 (Dec 13): delivery stops for up to ~8 s
+        // at a time and then catches up in a burst at ~2× the bitrate. So
+        // after a stall, wait for a cushion longer than those gaps, and only
+        // treat the connection as dead well past them.
+        cushionS: 8,
+        maxHoldMs: 12000,
+        deadMs: 20000,
         onHold: (ahead) => {
           console.log('[Player] TV player stalled — rebuffering', { ahead });
           if (debugPlayback) reportAttempt(`Rebuffering, ${ahead.toFixed(1)}s left (${describeMediaState(v)}).`, 'error');
