@@ -13,6 +13,7 @@ import type { ReportDiagnostic } from './usePlaybackDiagnostics';
 import { describeMediaState, describeStreamTracks, observeMediaMilestones, observeMpegtsDiagnostics } from '../player/playbackDiagnostics';
 import { installJoinFix, timestampBase } from '../player/mpegtsJoinFix';
 import { LiveTsSource } from '../player/liveSource';
+import { bufferedAhead as bufferedAheadOf, guardNativeStalls } from '../player/nativeStallGuard';
 
 type StreamFormat = 'm3u8' | 'ts';
 
@@ -711,15 +712,7 @@ export function usePlayback({
         // that lets a direct stream fill the cushion quickly.
         const STARTUP_BUFFER_WAIT_MS = viaServer ? 8000 : 3500;
         const REBUFFER_WAIT_MS = 6000;
-        const bufferedAhead = () => {
-          const t = v.currentTime;
-          for (let i = 0; i < v.buffered.length; i++) {
-            const start = v.buffered.start(i);
-            const end = v.buffered.end(i);
-            if (end > t && start <= Math.max(t, v.buffered.start(0)) + 0.3) return end - Math.max(t, start);
-          }
-          return 0;
-        };
+        const bufferedAhead = () => bufferedAheadOf(v);
         let holdTimer: ReturnType<typeof window.setInterval> | null = null;
         const clearHold = () => {
           if (holdTimer !== null) window.clearInterval(holdTimer);
@@ -879,6 +872,31 @@ export function usePlayback({
       v.oncanplay = () => {
         if (playToken !== playTokenRef.current) return;
         setHudSub('▶ Live');
+      };
+      const stopStallGuard = guardNativeStalls(v, {
+        isPlaying: () => playing && playToken === playTokenRef.current,
+        cushionS: 4,
+        maxHoldMs: 8000,
+        deadMs: 8000,
+        onHold: (ahead) => {
+          console.log('[Player] TV player stalled — rebuffering', { ahead });
+          if (debugPlayback) reportAttempt(`Rebuffering, ${ahead.toFixed(1)}s left (${describeMediaState(v)}).`, 'error');
+          setBuffering(true);
+        },
+        onResume: (waitedMs, ahead) => {
+          setBuffering(false);
+          if (debugPlayback) reportAttempt(`Resuming after ${(waitedMs / 1000).toFixed(1)}s of buffering with ${ahead.toFixed(1)}s ready.`);
+        },
+        onDead: (reason) => {
+          if (debugPlayback) reportAttempt(`Stream stopped: ${reason}.`, 'error');
+          recoverWhilePlaying(reason);
+        },
+        play: startPlaying,
+      });
+      const detachBeforeGuard = detachMediaRef.current;
+      detachMediaRef.current = () => {
+        detachBeforeGuard?.();
+        stopStallGuard();
       };
       startPlaying();
     };
