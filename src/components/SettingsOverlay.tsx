@@ -24,6 +24,7 @@ type Props = PlaybackSettings & {
   credentials: Credentials;
   diagnostics: DiagnosticEntry[];
   diagnosticEnvironment: string[];
+  backendBaseUrl: string;
   message: string;
   isError?: boolean;
   progress?: number;
@@ -68,7 +69,7 @@ const PROXY_LABELS: Record<ProxyMode, string> = {
 export function SettingsOverlay(props: Props) {
   const {
     open, connecting, credentials, fmt, epgUrl, remember, proxyMode, rememberProxyMode, checkVideo, nativeTs, debugPlayback,
-    diagnostics, diagnosticEnvironment,
+    diagnostics, diagnosticEnvironment, backendBaseUrl,
     message, isError, progress, onChange, onCredentialsChange, onConnect, onClear, onClose,
   } = props;
 
@@ -213,7 +214,7 @@ export function SettingsOverlay(props: Props) {
     return (
       <div id="settingsOverlay" className="show">
         <div id="settingsCard">
-          <PlaybackDebugReport entries={diagnostics} environment={diagnosticEnvironment} onBack={() => setReportOpen(false)} />
+          <PlaybackDebugReport entries={diagnostics} environment={diagnosticEnvironment} backendBaseUrl={backendBaseUrl} onBack={() => setReportOpen(false)} />
         </div>
       </div>
     );

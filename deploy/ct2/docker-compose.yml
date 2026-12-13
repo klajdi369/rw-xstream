@@ -13,6 +13,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    # Debug reports sent from the app's settings (POST /debug-report, write-only). Owned by uid 1000 (node).
+    volumes:
+      - ./reports:/data/reports
     cap_drop:
       - ALL
     security_opt:

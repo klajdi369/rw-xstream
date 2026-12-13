@@ -20,15 +20,17 @@ export function PlaybackDiagnostics({ entries, onPlayer = false }: { entries: Di
   );
 }
 
-export function PlaybackDebugReport({ entries, environment, onBack }: {
+export function PlaybackDebugReport({ entries, environment, backendBaseUrl, onBack }: {
   entries: DiagnosticEntry[];
   environment: string[];
+  backendBaseUrl: string;
   onBack: () => void;
 }) {
   const textRef = React.useRef<HTMLTextAreaElement>(null);
   const [message, setMessage] = React.useState('');
   const [deviceResults, setDeviceResults] = React.useState<string[]>([]);
   const [testing, setTesting] = React.useState(false);
+  const [sending, setSending] = React.useState(false);
   const report = ['Playback diagnostics', ...environment, '', 'On-device media test',
     ...(deviceResults.length ? deviceResults : [testing ? 'Running…' : 'Select Run device test to measure this browser.']),
     '', 'Event timeline',
@@ -82,6 +84,31 @@ export function PlaybackDebugReport({ entries, environment, onBack }: {
     setMessage('Report selected. Use your browser’s copy command.');
   };
 
+  // Saved on the server (write-only), so the report can be read there instead
+  // of being copied off a TV. text/plain keeps it a simple CORS request.
+  const sendToServer = async () => {
+    setSending(true);
+    setMessage('Sending report…');
+    try {
+      const sent = `${report}\n\nSent from ${window.location.origin} at ${new Date().toISOString()}`;
+      const res = await fetch(`${backendBaseUrl}/debug-report`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: sent.length > 60000 ? sent.slice(-60000) : sent,
+      });
+      if (res.ok) {
+        const { id } = await res.json() as { id?: string };
+        setMessage(`Report sent · ID ${id ?? 'unknown'}`);
+      } else {
+        setMessage(res.status === 429 ? 'Too many reports. Try again in a few minutes.' : `Server refused the report (HTTP ${res.status}).`);
+      }
+    } catch {
+      setMessage('Could not reach the server.');
+    } finally {
+      setSending(false);
+    }
+  };
+
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const field = textRef.current;
     if (!field) return;
@@ -123,6 +150,9 @@ export function PlaybackDebugReport({ entries, environment, onBack }: {
       <div className="settActions">
         <button type="button" className="btn btnP" aria-disabled={testing} onClick={() => { if (!testing) void testDevice(); }}>
           {testing ? 'Running device test…' : 'Run device test'}
+        </button>
+        <button type="button" className="btn" aria-disabled={sending} onClick={() => { if (!sending) void sendToServer(); }}>
+          {sending ? 'Sending…' : 'Send to server'}
         </button>
         <button type="button" className="btn" onClick={copy}>Copy report</button>
         <button type="button" className="btn" onClick={onBack}>Back to settings</button>

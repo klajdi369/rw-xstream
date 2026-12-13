@@ -999,6 +999,7 @@ export default function App() {
         debugPlayback={debugPlayback}
         diagnostics={diagnostics}
         diagnosticEnvironment={diagnosticEnvironment}
+        backendBaseUrl={backendBaseRef.current}
         message={msg}
         isError={msgIsError}
         progress={settingsProgress}
