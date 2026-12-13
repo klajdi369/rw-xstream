@@ -4,6 +4,8 @@
 // guide is several megabytes of XML that every client would otherwise download
 // and walk on its own every few minutes.
 
+import { promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
 import { buildEpgIndex } from './xmltv.js';
 import { guardedFetch } from '../netguard.js';
 
@@ -11,8 +13,10 @@ const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l
 const TTL_MS = 10 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 30_000;
 // Guides run to a few MB; anything past this is not a guide and we refuse to
-// hold it in memory.
+// hold it in memory. Applies to the download and, for .gz guides, to the
+// decompressed XML (so a small "gzip bomb" can't expand past it either).
 const MAX_BYTES = 96 * 1024 * 1024;
+const gunzipAsync = promisify(gunzip);
 // Bounds memory when several feeds are configured over a long uptime.
 const MAX_CACHED_FEEDS = 4;
 // How long a failed refresh suppresses further attempts for that feed.
@@ -40,6 +44,24 @@ function rememberFailure(url, err) {
   }
 }
 
+/**
+ * Providers increasingly ship guides as .xml.gz. A server that sends one with
+ * Content-Encoding: gzip is decoded by fetch already; a plain .gz file isn't,
+ * so detect gzip by its magic bytes rather than trusting the URL or headers.
+ */
+async function maybeGunzip(buffer) {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) return buffer;
+  try {
+    return await gunzipAsync(bytes, { maxOutputLength: MAX_BYTES });
+  } catch (err) {
+    if (err?.code === 'ERR_BUFFER_TOO_LARGE' || err instanceof RangeError) {
+      throw new Error(`guide too large once decompressed (over ${MAX_BYTES} bytes)`);
+    }
+    throw new Error(`guide is not valid gzip (${err?.code || err?.message || 'unknown error'})`);
+  }
+}
+
 /** Decode a guide body, honouring the encoding its XML declaration announces. */
 function decodeXml(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -60,7 +82,7 @@ function decodeXml(buffer) {
 
 async function fetchIndex(url) {
   const response = await guardedFetch(url, {
-    headers: { 'user-agent': USER_AGENT, accept: 'application/xml, text/xml, */*' },
+    headers: { 'user-agent': USER_AGENT, accept: 'application/xml, text/xml, application/gzip, */*' },
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
 
@@ -72,7 +94,7 @@ async function fetchIndex(url) {
   const buffer = await response.arrayBuffer();
   if (buffer.byteLength > MAX_BYTES) throw new Error(`guide too large (${buffer.byteLength} bytes)`);
 
-  const index = buildEpgIndex(decodeXml(buffer));
+  const index = buildEpgIndex(decodeXml(await maybeGunzip(buffer)));
   if (index.programmeCount === 0) throw new Error('guide contained no usable programmes');
 
   return index;

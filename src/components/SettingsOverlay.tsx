@@ -280,8 +280,8 @@ export function SettingsOverlay(props: Props) {
         <div role="status" className={`profileStatus msg ${profileStatus.error ? 'err' : 'ok'}`}>{profileStatus.text}</div>
 
         <div className={`field ${selClass(Row.GuideUrl)}`} data-sel={Row.GuideUrl}>
-          <label htmlFor="xmltvUrl">XMLTV guide URL <span className="fieldHint">Leave blank to use provider EPG only</span></label>
-          <input id="xmltvUrl" value={epgUrl} onKeyDown={(e) => fieldKey(e, Row.GuideUrl)} onChange={(e) => onChange({ epgUrl: e.target.value })} placeholder="https://example.com/guide.xml" />
+          <label htmlFor="xmltvUrl">XMLTV guide URL <span className="fieldHint">.xml or .xml.gz · leave blank to use provider EPG only</span></label>
+          <input id="xmltvUrl" value={epgUrl} onKeyDown={(e) => fieldKey(e, Row.GuideUrl)} onChange={(e) => onChange({ epgUrl: e.target.value })} placeholder="https://example.com/guide.xml.gz" />
         </div>
 
         <div className={`toggleRow ${selClass(Row.Remember)}`} data-sel={Row.Remember} onClick={() => { setSel(Row.Remember); onChange({ remember: !remember }); }}>
