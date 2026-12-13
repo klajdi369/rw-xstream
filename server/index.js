@@ -3,6 +3,7 @@ import { send } from './utils.js';
 import { handleProxy, handleProxyTranscode } from './handlers/proxy.js';
 import { handleEpg } from './handlers/epg.js';
 import { serveStatic } from './handlers/static.js';
+import { handleReport } from './handlers/report.js';
 
 // Default off Vite's dev port (3004) so a bare `node server/index.js` never
 // collides with the dev server; the dev script sets PORT explicitly anyway.
@@ -35,6 +36,17 @@ async function route(req, res, url) {
 }
 
 const server = http.createServer(async (req, res) => {
+  // Debug reports are the only thing that can be sent to the server.
+  if (req.method === 'POST' && (req.url ?? '').split('?')[0] === '/debug-report') {
+    try {
+      await handleReport(req, res);
+    } catch (err) {
+      console.error('[SERVER] debug report failed:', err);
+      send(res, 500, 'text/plain; charset=utf-8', 'Internal Server Error');
+    }
+    return;
+  }
+
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     send(res, 405, 'text/plain; charset=utf-8', 'Method Not Allowed');
     return;
